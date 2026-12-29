@@ -1,5 +1,10 @@
+
 import json
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 from app.parser import (
     parse_cpp,
@@ -8,204 +13,128 @@ from app.parser import (
 )
 
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-REPO_PATH = BASE_DIR / "data" / "cpp-storage-engine"
-
-OUTPUT_PATH = BASE_DIR / "data" / "code_chunks.json"
+OUTPUT_PATH = Path(__file__).resolve().parent.parent / "data" / "code_chunks.json"
 
 
-# ---------------------------------
-# 1. REMOVE DUPLICATE FILES
-# ---------------------------------
+def clone_github_repo(repo_url):
+    """Clone a public GitHub repository into a temporary directory."""
 
-def remove_duplicate_files(files):
+    parsed = urlparse(repo_url.strip())
 
-    files = [Path(file) for file in files]
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc.lower() != "github.com"
+        or not parsed.path.strip("/")
+    ):
+        raise ValueError("Enter a valid public GitHub HTTPS URL.")
 
-    # Collect filenames present inside src/
-    src_names = {
-        file.name
-        for file in files
-        if "src" in file.relative_to(REPO_PATH).parts
-    }
+    parts = parsed.path.strip("/").split("/")
+    if len(parts) < 2:
+        raise ValueError("Invalid GitHub repository URL.")
 
-    filtered_files = []
+    owner, repo = parts[:2]
+    repo = repo.removesuffix(".git")
 
-    for file in files:
+    if not owner or not repo:
+        raise ValueError("Invalid GitHub repository URL.")
 
-        relative = file.relative_to(REPO_PATH)
+    temp_dir = Path(tempfile.mkdtemp(prefix="codebase_"))
+    repo_path = temp_dir / repo
 
-        # Remove root-level copies of files present in src/
-        if len(relative.parts) == 1 and file.name in src_names:
-            print("Skipping root duplicate:", relative)
-            continue
-
-        filtered_files.append(file)
-
-    # Process src files first so they are preferred
-    filtered_files.sort(
-        key=lambda file: (
-            "src" not in file.relative_to(REPO_PATH).parts,
-            str(file)
+    try:
+        subprocess.run(
+            [
+                "git", "clone",
+                "--depth", "1",
+                f"https://github.com/{owner}/{repo}.git",
+                str(repo_path)
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=180
         )
-    )
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
 
-    # Remove byte-identical files
-    unique_files = {}
-
-    for file in filtered_files:
-
-        try:
-            content = file.read_bytes()
-        except OSError as e:
-            print("Could not read:", file, e)
-            continue
-
-        if content in unique_files:
-            print(
-                "Skipping identical file:",
-                file.relative_to(REPO_PATH)
-            )
-            continue
-
-        unique_files[content] = file
-
-    return list(unique_files.values())
+    return repo_path, temp_dir
 
 
-# ---------------------------------
-# 2. FIND SOURCE FILES
-# ---------------------------------
+def collect_source_files(repo_path):
+    extensions = {".cpp", ".h", ".hpp", ".cc", ".cxx"}
 
-def collect_source_files():
+    ignored_dirs = {
+        ".git", "build", "cmake-build-debug",
+        "cmake-build-release", "third_party",
+        "node_modules", "venv", ".venv"
+    }
 
     files = []
 
-    extensions = {
-        ".cpp",
-        ".h",
-        ".hpp",
-        ".cc",
-        ".cxx"
-    }
-
-    ignored_dirs = {
-        ".git",
-        "build",
-        "cmake-build-debug",
-        "cmake-build-release",
-        "third_party"
-    }
-
-    for file in REPO_PATH.rglob("*"):
-
-        if not file.is_file():
+    for file in repo_path.rglob("*"):
+        if not file.is_file() or file.suffix.lower() not in extensions:
             continue
 
-        if file.suffix.lower() not in extensions:
-            continue
-
-        relative = file.relative_to(REPO_PATH)
-
-        if any(part in ignored_dirs for part in relative.parts):
+        if any(part in ignored_dirs for part in file.relative_to(repo_path).parts):
             continue
 
         files.append(file)
 
-    return remove_duplicate_files(sorted(files))
+    return sorted(files)
 
 
-# ---------------------------------
-# 3. EXTRACT CODE CHUNKS
-# ---------------------------------
-
-def build_code_chunks():
-
-    files = collect_source_files()
-
-    print("Total unique source files:", len(files))
-
+def build_code_chunks(repo_path):
+    files = collect_source_files(repo_path)
     chunks = []
 
     for file in files:
-
-        print("\nParsing:", file.relative_to(BASE_DIR))
-
         try:
             content = file.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as e:
-            print("Skipping unreadable file:", file, e)
-            continue
+            root = parse_cpp(content)
 
-        root = parse_cpp(content)
+            functions = extract_functions(
+                root,
+                content,
+                str(file.relative_to(repo_path))
+            )
 
-        functions = extract_functions(
-            root,
-            content,
-            str(file.relative_to(BASE_DIR))
-        )
+            for function in functions:
+                chunks.append({
+                    "name": function["name"],
+                    "parameters": function["parameters"],
+                    "file": function["file"],
+                    "start_line": function["start_line"],
+                    "end_line": function["end_line"],
+                    "code": function["code"],
+                    "calls": extract_calls(function["node"])
+                })
 
-        for function in functions:
-
-            calls = extract_calls(function["node"])
-
-            chunks.append({
-                "name": function["name"],
-                "parameters": function["parameters"],
-                "file": function["file"],
-                "start_line": function["start_line"],
-                "end_line": function["end_line"],
-                "code": function["code"],
-                "calls": calls
-            })
+        except (OSError, UnicodeError) as exc:
+            print(f"Skipping {file}: {exc}")
 
     return chunks
 
 
-# ---------------------------------
-# 4. SAVE CODE CHUNKS
-# ---------------------------------
+def save_chunks(chunks, output_path=OUTPUT_PATH):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
 
-def save_chunks(chunks):
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(chunks, f, indent=4, ensure_ascii=False)
 
-    OUTPUT_PATH.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
-
-        json.dump(
-            chunks,
-            f,
-            indent=4,
-            ensure_ascii=False
-        )
-
-    print("\nCode chunks saved successfully!")
-
-    print("Total functions extracted:", len(chunks))
-
-    print("Saved to:", OUTPUT_PATH)
+    print(f"Saved {len(chunks)} functions to {output_path}")
 
 
-# ---------------------------------
-# 5. MAIN EXECUTION
-# ---------------------------------
+def ingest_github_repo(repo_url):
+    repo_path, temp_dir = clone_github_repo(repo_url)
 
-def main():
+    try:
+        chunks = build_code_chunks(repo_path)
+        if not chunks:
+            raise ValueError("No supported C++ functions found.")
 
-    if not REPO_PATH.exists():
-        print("Repository not found:", REPO_PATH)
-        return
+        return chunks, temp_dir
 
-    print("Starting codebase ingestion...")
-
-    chunks = build_code_chunks()
-
-    save_chunks(chunks)
-
-
-if __name__ == "__main__":
-    main()
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
