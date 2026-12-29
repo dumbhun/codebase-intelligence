@@ -17,9 +17,12 @@ from app.parser import (
 )
 
 from app.ingestion import ingest_github_repo
-
 from app.generation import generate_answer
 
+
+# =====================================================
+# 1. CONFIGURATION
+# =====================================================
 
 st.set_page_config(
     page_title="Codebase Intelligence",
@@ -27,18 +30,20 @@ st.set_page_config(
     layout="wide"
 )
 
-
-# =====================================================
-# 1. CONFIGURATION
-# =====================================================
-
 EXTENSIONS = {
     ".cpp", ".h", ".hpp", ".cc", ".cxx"
 }
 
+# Used only for optional local Ollama embeddings.
+# Streamlit Cloud will use lexical fallback.
+OLLAMA_BASE_URL = os.getenv(
+    "OLLAMA_BASE_URL",
+    "http://localhost:11434"
+)
+
 
 # =====================================================
-# 2. LOAD REPOSITORY
+# 2. LOAD LOCAL REPOSITORY
 # =====================================================
 
 def load_repository(repo):
@@ -111,7 +116,6 @@ def build_graph(functions):
     for i, fn in enumerate(functions):
 
         short = fn["name"].split("::")[-1]
-
         by_name.setdefault(short, []).append(i)
 
     for i, fn in enumerate(functions):
@@ -119,11 +123,9 @@ def build_graph(functions):
         for call in fn["calls"]:
 
             short = call.split("::")[-1]
-
             matches = by_name.get(short, [])
 
             if len(matches) == 1 and matches[0] != i:
-
                 graph[i].add(matches[0])
 
     return graph
@@ -191,8 +193,8 @@ def docs_for(functions):
 
 def embed(text, model):
 
-    r = requests.post(
-        f"{OLLAMA_URL}/embeddings",
+    response = requests.post(
+        f"{OLLAMA_BASE_URL}/api/embeddings",
         json={
             "model": model,
             "prompt": text
@@ -200,9 +202,9 @@ def embed(text, model):
         timeout=120
     )
 
-    r.raise_for_status()
+    response.raise_for_status()
 
-    return r.json()["embedding"]
+    return response.json()["embedding"]
 
 
 # =====================================================
@@ -212,6 +214,9 @@ def embed(text, model):
 def create_index(functions, embedding_model):
 
     docs = docs_for(functions)
+
+    if not docs:
+        raise ValueError("No searchable functions found.")
 
     vectorizer = TfidfVectorizer(
         token_pattern=r"[A-Za-z_][A-Za-z_0-9]*",
@@ -247,6 +252,8 @@ def create_index(functions, embedding_model):
             f"Semantic indexing failed; "
             f"lexical search only. {exc}"
         )
+
+        vectors = None
 
     return vectorizer, matrix, vectors
 
@@ -328,7 +335,6 @@ def named_matches(question, functions):
     for name in names:
 
         target = normalize_symbol(name)
-
         ids = []
 
         for i, fn in enumerate(functions):
@@ -346,11 +352,9 @@ def named_matches(question, functions):
                 ids.append(i)
 
         if ids:
-
             matched[name] = ids
 
         else:
-
             missing.append(name)
 
     return names, matched, missing
@@ -392,7 +396,6 @@ def durability_answer(question, direct, functions):
         return None
 
     fn = functions[direct[0]]
-
     code = fn["code"]
 
     if not re.search(r"\bflush\s*\(", code):
@@ -510,13 +513,12 @@ repo_url = st.sidebar.text_input(
     placeholder="https://github.com/username/repository"
 )
 
-model = st.sidebar.text_input(
-    "Generation model",
-    "qwen2.5-coder:3b"
+st.sidebar.caption(
+    "Answer generation: Groq cloud API"
 )
 
 embedding_model = st.sidebar.text_input(
-    "Embedding model",
+    "Local Ollama embedding model",
     "nomic-embed-text"
 )
 
@@ -682,12 +684,13 @@ if question:
 
         data = st.session_state.index
 
+        selected = []
+        functions = data["functions"]
+
         with st.status(
             "Analyzing source code...",
             expanded=True
         ) as status:
-
-            functions = data["functions"]
 
             names, named, missing = named_matches(
                 question,
@@ -707,8 +710,6 @@ if question:
                         "Not found in the indexed repository: "
                         + ", ".join(missing)
                     )
-
-                    selected = []
 
                 else:
 
@@ -770,6 +771,12 @@ if question:
                 )
 
                 if not seeds:
+
+                    status.update(
+                        label="No relevant source found",
+                        state="error",
+                        expanded=False
+                    )
 
                     st.warning(
                         "No relevant indexed source found."
@@ -859,8 +866,7 @@ IMPORTANT EVIDENCE RULES:
 
                     answer = generate_answer(
                         question,
-                        evidence_rules + "\n" + context,
-                        model
+                        evidence_rules + "\n" + context
                     )
 
                 status.update(
