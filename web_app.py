@@ -18,10 +18,7 @@ from app.parser import (
 
 from app.ingestion import ingest_github_repo
 
-from app.generation import (
-    generate_answer,
-    OLLAMA_URL
-)
+from app.generation import generate_answer
 
 
 st.set_page_config(
