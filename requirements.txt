@@ -2,7 +2,7 @@ streamlit
 numpy
 sentence-transformers
 ollama
-tree-sitter-language-pack
+tree-sitter-language-pack==1.12.3
 rank-bm25
 fastapi
 uvicorn
