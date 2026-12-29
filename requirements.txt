@@ -1,0 +1,17 @@
+chromadb
+sentence-transformers
+tree-sitter-language-pack
+rank-bm25
+fastapi
+uvicorn
+streamlit
+numpy
+sentence-transformers
+ollama
+tree-sitter-language-pack
+streamlit
+numpy
+scikit-learn
+requests
+tree-sitter-language-pack
+sentence-transformers

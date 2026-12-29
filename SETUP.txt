@@ -1,0 +1,35 @@
+UPDATED CODEBASE INTELLIGENCE
+
+Folder structure:
+app/
+  __init__.py
+  parser.py
+  ingestion.py
+  embeddings.py
+  retrieval.py
+  generation.py
+main.py
+web_app.py
+requirements.txt
+
+Use your existing virtual environment:
+source venv/bin/activate
+pip install -r requirements.txt
+
+Make sure Ollama is running and models are pulled:
+ollama pull qwen2.5-coder:3b
+ollama pull nomic-embed-text
+
+Run the web app:
+streamlit run web_app.py --server.port 8505
+
+In the app, enter the LOCAL folder path to your cloned repository,
+not its GitHub URL. Then click Index Repository.
+
+Optional CLI pipeline:
+python -m app.ingestion
+python -m app.embeddings
+python main.py
+
+This parser indexes C++ files only. Prompt rules reduce unsupported claims
+but cannot guarantee zero hallucinations. flush() is not equivalent to fsync().
