@@ -6,3 +6,4 @@ __pycache__/
 .DS_Store
 data/embeddings.npy
 data/embedding_metadata.json
+.streamlit/secrets.toml
