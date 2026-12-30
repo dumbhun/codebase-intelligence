@@ -18,94 +18,86 @@ MODEL_NAME = "all-MiniLM-L6-v2"
 
 QUERY_DICTIONARY = {
     "bug": [
-        "error",
-        "incorrect logic",
-        "unexpected behavior",
-        "edge case",
-        "exception",
-        "failure",
-        "invalid condition",
+        "error", "incorrect logic", "unexpected behavior",
+        "edge case", "exception", "failure", "invalid condition",
     ],
-
     "performance": [
-        "optimization",
-        "slow execution",
-        "time complexity",
-        "inefficient algorithm",
-        "bottleneck",
-        "unnecessary computation",
+        "optimization", "slow execution", "time complexity",
+        "inefficient algorithm", "bottleneck", "unnecessary computation",
     ],
-
     "memory": [
-        "memory leak",
-        "memory allocation",
-        "deallocation",
-        "heap",
-        "stack",
-        "buffer",
-        "memory management",
+        "memory leak", "memory allocation", "deallocation",
+        "heap", "stack", "buffer", "memory management",
     ],
-
     "security": [
-        "vulnerability",
-        "unsafe input",
-        "input validation",
-        "authentication",
-        "authorization",
-        "injection",
+        "vulnerability", "unsafe input", "input validation",
+        "authentication", "authorization", "injection",
     ],
-
     "database": [
-        "query",
-        "transaction",
-        "index",
-        "connection",
-        "database operation",
-        "data persistence",
+        "query", "transaction", "index", "connection",
+        "database operation", "data persistence",
     ],
-
     "concurrency": [
-        "thread",
-        "parallel execution",
-        "race condition",
-        "deadlock",
-        "mutex",
-        "synchronization",
-        "locking",
+        "thread", "parallel execution", "race condition",
+        "deadlock", "mutex", "synchronization", "locking",
     ],
-
     "testing": [
-        "unit test",
-        "test case",
-        "assertion",
-        "validation",
-        "boundary condition",
+        "unit test", "test case", "assertion",
+        "validation", "boundary condition",
     ],
-
     "file handling": [
-        "file read",
-        "file write",
-        "input output",
-        "serialization",
-        "deserialization",
+        "file read", "file write", "input output",
+        "serialization", "deserialization",
     ],
-
     "architecture": [
-        "system design",
-        "module interaction",
-        "dependencies",
-        "class relationships",
-        "program structure",
-        "control flow",
+        "system design", "module interaction", "dependencies",
+        "class relationships", "program structure", "control flow",
     ],
-
     "code quality": [
-        "readability",
-        "maintainability",
-        "duplicate code",
-        "code complexity",
-        "refactoring",
+        "readability", "maintainability", "duplicate code",
+        "code complexity", "refactoring",
     ],
+    "risk": [
+        "probability", "likelihood", "impact", "severity",
+        "risk assessment", "risk calculation", "risk score",
+        "failure probability", "uncertainty", "threat",
+        "potential loss", "exposure",
+    ],
+    "calculation": [
+        "compute", "calculate", "estimate", "derive",
+        "formula", "mathematical operation", "numeric result",
+    ],
+    "probability": [
+        "likelihood", "chance", "probability distribution",
+        "expected value", "statistical calculation",
+        "monte carlo", "random sampling",
+    ],
+    "authentication": [
+        "login", "identity verification", "credentials",
+        "password validation", "token verification",
+    ],
+    "authorization": [
+        "permission", "access control", "role checking",
+        "privilege", "allowed operation",
+    ],
+    "networking": [
+        "http request", "api call", "socket",
+        "connection handling", "network communication",
+    ],
+    "backup": [
+        "restore", "recovery", "backup creation",
+        "data recovery", "failover",
+    ],
+}
+
+
+STOP_WORDS = {
+    "the", "a", "an", "is", "are", "was", "were",
+    "of", "to", "in", "on", "for", "and", "or",
+    "with", "how", "what", "where", "which", "find",
+    "show", "me", "this", "that", "does", "do",
+    "function", "method", "code", "implement",
+    "implementation", "please", "can", "you",
 }
 
 
@@ -134,6 +126,7 @@ class CodeRetriever:
             self.metadata = json.load(f)
 
         if isinstance(self.metadata, dict):
+
             stored_model = self.metadata.get("model")
 
             if stored_model and stored_model != MODEL_NAME:
@@ -180,7 +173,34 @@ class CodeRetriever:
         return str(name).split("::")[-1].strip().lower()
 
     # =================================================
-    # 2. EXACT FUNCTION NAME SEARCH
+    # 2. TOKENIZE TEXT
+    # =================================================
+
+    @staticmethod
+    def tokenize(text):
+
+        text = str(text or "")
+
+        # Split camelCase and PascalCase.
+        text = re.sub(
+            r"([a-z])([A-Z])",
+            r"\1 \2",
+            text
+        )
+
+        tokens = re.findall(
+            r"[a-zA-Z][a-zA-Z0-9_]*",
+            text.lower()
+        )
+
+        return {
+            token
+            for token in tokens
+            if token not in STOP_WORDS and len(token) > 1
+        }
+
+    # =================================================
+    # 3. EXACT FUNCTION NAME SEARCH
     # =================================================
 
     def search_by_function_name(self, function_name):
@@ -200,6 +220,7 @@ class CodeRetriever:
                 result = dict(item)
 
                 result["similarity"] = 1.0
+                result["retrieval_score"] = 1.0
                 result["retrieval_type"] = "exact_name"
 
                 results.append(result)
@@ -207,7 +228,7 @@ class CodeRetriever:
         return results
 
     # =================================================
-    # 3. DETECT FUNCTION NAME IN QUERY
+    # 4. DETECT FUNCTION NAME IN QUERY
     # =================================================
 
     def detect_function_name(self, query):
@@ -240,7 +261,7 @@ class CodeRetriever:
         return None
 
     # =================================================
-    # 4. EXPAND QUERY USING DICTIONARY
+    # 5. QUERY EXPANSION
     # =================================================
 
     @staticmethod
@@ -262,7 +283,7 @@ class CodeRetriever:
         return query
 
     # =================================================
-    # 5. LANGUAGE FILTER
+    # 6. LANGUAGE FILTER
     # =================================================
 
     @staticmethod
@@ -279,7 +300,91 @@ class CodeRetriever:
         ]
 
     # =================================================
-    # 6. SEMANTIC SEARCH
+    # 7. BUILD SEARCHABLE FUNCTION TEXT
+    # =================================================
+
+    @staticmethod
+    def get_function_search_text(item):
+
+        fields = [
+            item.get("name", ""),
+            item.get("parameters", ""),
+            item.get("file", ""),
+            item.get("language", ""),
+            item.get("code", ""),
+            " ".join(item.get("calls", [])),
+            " ".join(item.get("imports", [])),
+            " ".join(item.get("context_tags", [])),
+            " ".join(item.get("purpose_keywords", [])),
+        ]
+
+        return " ".join(
+            str(field) for field in fields if field
+        )
+
+    # =================================================
+    # 8. KEYWORD MATCH SCORE
+    # =================================================
+
+    def keyword_match_score(self, query_tokens, item):
+
+        if not query_tokens:
+            return 0.0
+
+        function_tokens = self.tokenize(
+            self.get_function_search_text(item)
+        )
+
+        if not function_tokens:
+            return 0.0
+
+        matched = query_tokens.intersection(function_tokens)
+
+        return len(matched) / len(query_tokens)
+
+    # =================================================
+    # 9. TAG MATCH SCORE
+    # =================================================
+
+    @staticmethod
+    def tag_match_score(query, item):
+
+        query_lower = query.lower()
+
+        tags = item.get("context_tags", [])
+
+        if not tags:
+            return 0.0
+
+        matches = [
+            tag for tag in tags
+            if tag.lower().replace("_", " ") in query_lower
+            or tag.lower().replace("_", " ") in query_lower.replace("-", " ")
+        ]
+
+        return min(len(matches) / 2, 1.0)
+
+    # =================================================
+    # 10. PURPOSE KEYWORD MATCH SCORE
+    # =================================================
+
+    def purpose_match_score(self, query_tokens, item):
+
+        purpose_keywords = set(
+            self.tokenize(
+                " ".join(item.get("purpose_keywords", []))
+            )
+        )
+
+        if not query_tokens or not purpose_keywords:
+            return 0.0
+
+        matched = query_tokens.intersection(purpose_keywords)
+
+        return len(matched) / len(query_tokens)
+
+    # =================================================
+    # 11. HYBRID SEARCH
     # =================================================
 
     def semantic_search(
@@ -302,33 +407,63 @@ class CodeRetriever:
             query_embedding
         )
 
-        top_indices = np.argsort(similarities)[::-1]
+        query_tokens = self.tokenize(expanded_query)
 
-        results = []
+        candidates = []
 
-        for index in top_indices:
+        for index, item in enumerate(self.metadata):
 
-            score = float(similarities[index])
+            if language and item.get("language", "").lower() != language:
+                continue
 
-            if score < min_score:
-                break
+            semantic_score = float(similarities[index])
 
-            result = dict(self.metadata[index])
+            keyword_score = self.keyword_match_score(
+                query_tokens,
+                item
+            )
 
-            result["similarity"] = score
-            result["retrieval_type"] = "semantic"
+            purpose_score = self.purpose_match_score(
+                query_tokens,
+                item
+            )
 
-            results.append(result)
+            tag_score = self.tag_match_score(
+                expanded_query,
+                item
+            )
 
-        results = self.filter_by_language(
-            results,
-            language
+            # Weighted hybrid score.
+            final_score = (
+                0.45 * semantic_score
+                + 0.25 * keyword_score
+                + 0.20 * purpose_score
+                + 0.10 * tag_score
+            )
+
+            if final_score < min_score:
+                continue
+
+            result = dict(item)
+
+            result["similarity"] = semantic_score
+            result["keyword_score"] = keyword_score
+            result["purpose_score"] = purpose_score
+            result["tag_score"] = tag_score
+            result["retrieval_score"] = final_score
+            result["retrieval_type"] = "hybrid"
+
+            candidates.append(result)
+
+        candidates.sort(
+            key=lambda item: item["retrieval_score"],
+            reverse=True
         )
 
-        return results[:top_k]
+        return candidates[:top_k]
 
     # =================================================
-    # 7. MAIN SEARCH
+    # 12. MAIN SEARCH
     # =================================================
 
     def search(
@@ -369,7 +504,7 @@ class CodeRetriever:
         )
 
     # =================================================
-    # 8. SEARCH WITH CALL GRAPH
+    # 13. SEARCH WITH CALL GRAPH
     # =================================================
 
     def search_with_graph(
@@ -391,8 +526,13 @@ class CodeRetriever:
         if not results:
             return []
 
-        return expand_results(
+        expanded_results = expand_results(
             results,
             self.metadata,
             depth=depth
+        )
+
+        return self.filter_by_language(
+            expanded_results,
+            language
         )
