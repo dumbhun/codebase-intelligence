@@ -1014,13 +1014,11 @@ if "index" in st.session_state:
 
     st.markdown("### Languages detected")
 
-    columns = st.columns(max(1, len(language_counts)))
+    columns = st.columns(4)
 
-    for column, (language, count) in zip(
-        columns,
-        language_counts.items()
-    ):
-        column.metric(get_display_language(language), count)
+    for i, (language, count) in enumerate(language_counts.items()):
+        with columns[i % 4]:
+            st.metric(get_display_language(language), count)
 
     st.caption(
         f"Functions: {len(function_records)} · "
