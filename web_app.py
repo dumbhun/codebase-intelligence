@@ -1,4 +1,3 @@
-
 import re
 import shutil
 
@@ -27,7 +26,7 @@ st.set_page_config(
 )
 
 MAX_RETRIEVAL_RESULTS = 15
-MAX_GRAPH_RESULTS = 8
+MAX_GRAPH_RESULTS = 12
 
 LANGUAGE_DISPLAY = {
     "cpp": "C++",
@@ -260,7 +259,6 @@ def extract_query_identifiers(question):
         if candidate.lower() in STOP_WORDS:
             continue
 
-        # Preserve names containing underscores or camelCase.
         if "_" in candidate or re.search(r"[a-z][A-Z]", candidate):
             identifiers.add(candidate.lower())
 
@@ -473,14 +471,42 @@ def retrieve(
 # =====================================================
 
 def named_matches(question, artifacts):
-    names = re.findall(
+    """Find explicitly mentioned symbols, with or without parentheses.
+
+    Queries such as "Where is p_miss calculated?" should resolve p_miss
+    directly. The old implementation only recognized names followed by "(",
+    which missed many natural-language symbol questions.
+    """
+
+    call_names = re.findall(
         r"(?<![\w:])"
-        r"([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)"
+        r"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)"
         r"\s*\(",
-        question
+        question,
     )
 
-    names = list(dict.fromkeys(names))
+    identifier_names = re.findall(
+        r"(?<![A-Za-z0-9_])"
+        r"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)"
+        r"(?![A-Za-z0-9_])",
+        question,
+    )
+
+    names = []
+
+    for candidate in call_names + identifier_names:
+        leaf = candidate.split("::")[-1]
+
+        is_code_identifier = (
+            "_" in leaf
+            or bool(re.search(r"[a-z][A-Z]", leaf))
+            or "::" in candidate
+            or candidate in call_names
+        )
+
+        if is_code_identifier and candidate.lower() not in STOP_WORDS:
+            if candidate not in names:
+                names.append(candidate)
 
     matched = {}
     missing = []
@@ -630,6 +656,163 @@ def expand_retrieval_results(
 
 
 # =====================================================
+# DATA-FLOW / SYMBOL REFERENCE EXPANSION
+# =====================================================
+
+def extract_code_identifiers(text):
+    """Extract exact code-like identifiers from source text."""
+    text = str(text or "")
+
+    return {
+        token.lower()
+        for token in re.findall(
+            r"\b[A-Za-z_][A-Za-z0-9_]*\b",
+            text
+        )
+        if "_" in token or re.search(r"[a-z][A-Z]", token)
+    }
+
+
+def expand_dataflow_results(
+    question,
+    seed_results,
+    artifacts,
+    max_related=18,
+    language=None
+):
+    """
+    Add source artifacts that define or reference identifiers explicitly
+    mentioned in the question.
+
+    This is evidence expansion, not a claim of formal static data-flow
+    analysis. Exact identifier boundaries are used to avoid substring
+    matches such as matching `risk` inside `enterprise_risk`.
+    """
+
+    if not seed_results:
+        return []
+
+    explicit_symbols = extract_query_identifiers(question)
+
+    if not explicit_symbols:
+        return list(seed_results)
+
+    unique = {}
+    original_order = []
+
+    for item in seed_results:
+        copied = dict(item)
+        key = chunk_id(copied)
+
+        if key not in unique:
+            original_order.append(copied)
+
+        unique[key] = copied
+
+    candidates = []
+
+    for index, original in enumerate(artifacts):
+        item = dict(original)
+
+        if language and get_language(item) != language:
+            continue
+
+        name = str(item.get("name", "")).lower()
+        code = str(item.get("code", "")).lower()
+        calls = item.get("calls", []) or []
+
+        source_identifiers = extract_code_identifiers(code)
+        source_identifiers.update(extract_code_identifiers(name))
+
+        call_identifiers = set()
+
+        for call in calls:
+            call_identifiers.update(
+                extract_code_identifiers(str(call))
+            )
+
+            # Also retain simple function names, which may not contain
+            # underscores or camelCase.
+            call_name = (
+                str(call)
+                .split("(")[0]
+                .split("::")[-1]
+                .split(".")[-1]
+            )
+
+            if call_name:
+                call_identifiers.add(call_name.lower())
+
+        matched_symbols = (
+            explicit_symbols.intersection(source_identifiers)
+            | explicit_symbols.intersection(call_identifiers)
+        )
+
+        # A declaration whose name exactly matches a queried symbol is
+        # relevant even when its body does not repeat its own name.
+        if name in explicit_symbols:
+            matched_symbols.add(name)
+
+        if not matched_symbols:
+            continue
+
+        key = chunk_id(item)
+
+        if key in unique:
+            # Keep the original retrieval score/type for existing evidence.
+            continue
+
+        item["similarity"] = min(
+            0.95,
+            0.55 + 0.15 * len(matched_symbols)
+        )
+
+        item["retrieval_type"] = "dataflow_reference"
+        item["matched_symbols"] = sorted(matched_symbols)
+
+        candidates.append(item)
+
+    candidates.sort(
+        key=lambda item: (
+            -len(item.get("matched_symbols", [])),
+            -float(item.get("similarity", 0.0)),
+            item.get("file", ""),
+            item.get("start_line", 0)
+        )
+    )
+
+    chosen_candidates = candidates[:max_related]
+
+    for item in chosen_candidates:
+        unique[chunk_id(item)] = item
+
+    # Keep direct retrieval evidence first, then explicit symbol references,
+    # and finally call-graph-only additions. This makes the limited context
+    # budget less likely to discard the cross-file references we just found.
+    direct = [
+        item for item in original_order
+        if item.get("retrieval_type") != "call_graph"
+    ]
+
+    graph_only = [
+        item for item in original_order
+        if item.get("retrieval_type") == "call_graph"
+    ]
+
+    ordered = []
+    seen = set()
+
+    for item in direct + chosen_candidates + graph_only:
+        key = chunk_id(item)
+
+        if key not in seen:
+            seen.add(key)
+            ordered.append(unique.get(key, item))
+
+    return ordered
+
+
+# =====================================================
 # BUILD SOURCE CONTEXT
 # =====================================================
 
@@ -646,7 +829,6 @@ def make_context(selected):
 
         code = str(item.get("code", ""))
 
-        # Do not silently truncate source code.
         chunk = (
             f"[E{number}]\n"
             f"Language: {get_language(item)}\n"
@@ -664,7 +846,6 @@ def make_context(selected):
         )
 
         if total_chars + len(chunk) > max_context_chars:
-            # Skip this block rather than sending partial source.
             continue
 
         chunks.append(chunk)
@@ -733,7 +914,9 @@ if st.sidebar.button("Index Repository"):
                 )
 
                 if not artifacts:
-                    raise ValueError("No supported repository content found.")
+                    raise ValueError(
+                        "No supported repository content found."
+                    )
 
                 vectorizer, matrix, embeddings, model = create_index(
                     artifacts
@@ -833,7 +1016,10 @@ if "index" in st.session_state:
 
     columns = st.columns(max(1, len(language_counts)))
 
-    for column, (language, count) in zip(columns, language_counts.items()):
+    for column, (language, count) in zip(
+        columns,
+        language_counts.items()
+    ):
         column.metric(get_display_language(language), count)
 
     st.caption(
@@ -892,7 +1078,8 @@ if question:
         ) as status:
 
             names, named, missing = named_matches(
-                question, artifacts
+                question,
+                artifacts
             )
 
             exact_request = (
@@ -1005,6 +1192,22 @@ if question:
                     else:
                         expanded = seed_results
 
+                    # ---------------------------------
+                    # DATA-FLOW / SYMBOL EXPANSION
+                    # ---------------------------------
+
+                    expanded = expand_dataflow_results(
+                        question=question,
+                        seed_results=expanded,
+                        artifacts=artifacts,
+                        max_related=18,
+                        language=selected_language
+                    )
+
+                    # ---------------------------------
+                    # MAP RESULTS BACK TO ARTIFACTS
+                    # ---------------------------------
+
                     artifact_lookup = {
                         chunk_id(item): index
                         for index, item in enumerate(artifacts)
@@ -1013,12 +1216,17 @@ if question:
                     final_ids = []
 
                     for result in expanded:
-                        index = artifact_lookup.get(chunk_id(result))
+                        index = artifact_lookup.get(
+                            chunk_id(result)
+                        )
 
                         if index is not None:
                             final_ids.append(index)
 
-                    final_ids = dedupe_ids(final_ids, artifacts)
+                    final_ids = dedupe_ids(
+                        final_ids,
+                        artifacts
+                    )
 
                     selected = []
 
@@ -1027,7 +1235,8 @@ if question:
 
                         matching_result = next(
                             (
-                                result for result in expanded
+                                result
+                                for result in expanded
                                 if chunk_id(result) == chunk_id(item)
                             ),
                             {}
@@ -1036,12 +1245,20 @@ if question:
                         selected.append({
                             "artifact": item,
                             "score": float(
-                                matching_result.get("similarity", 0.0)
+                                matching_result.get(
+                                    "similarity",
+                                    0.0
+                                )
                             ),
                             "retrieval_type": matching_result.get(
-                                "retrieval_type", "unknown"
+                                "retrieval_type",
+                                "unknown"
                             )
                         })
+
+                    # ---------------------------------
+                    # BUILD CONTEXT
+                    # ---------------------------------
 
                     context = make_context(selected)
 
